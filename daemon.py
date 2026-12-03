@@ -189,7 +189,9 @@ def load_cache():
             cache = json.load(handle)
     except (OSError, ValueError):
         return {}
-    return cache if isinstance(cache, dict) else {}
+    if not isinstance(cache, dict):
+        return {}
+    return {key: entry for key, entry in cache.items() if isinstance(entry, dict)}
 
 
 def save_cache(cache):
