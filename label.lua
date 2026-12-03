@@ -36,13 +36,12 @@ local SLOTS = { stack = true, pr = true, base = true }
 local LOCK_ATTEMPTS = 100
 local LOCK_WAIT_SECONDS = "0.05"
 
-local function trim(s)
-  return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+local function trim_start(s)
+  return (s:gsub("^%s+", ""))
 end
 
-local function nonempty(s)
-  if s == nil or s == "" then return nil end
-  return s
+local function trim(s)
+  return (trim_start(s):gsub("%s+$", ""))
 end
 
 local function glyphs(state)
@@ -52,7 +51,7 @@ end
 -- The label Rex shows for these slots. Rex trims whitespace from labels, so
 -- the composed label is trimmed the same way to compare equal to the live one.
 local function compose(state)
-  local prefix, base = glyphs(state), state.base or ""
+  local prefix, base = trim_start(glyphs(state)), state.base or ""
   if prefix ~= "" and base ~= "" then
     return trim(prefix .. " " .. base)
   end
@@ -134,7 +133,7 @@ end
 -- A live label that differs from the one written last is a person's rename.
 -- Their name becomes the base, without the glyphs this helper put in front.
 local function adopt_rename(state, live)
-  local prefix = glyphs(state) .. " "
+  local prefix = trim_start(glyphs(state)) .. " "
   local base = live
   if prefix ~= " " and live:sub(1, #prefix) == prefix then
     base = live:sub(#prefix + 1)
@@ -164,12 +163,19 @@ local function update(path, session_id, slot, value)
     return { status = "protected", label = live }
   end
 
-  state[slot] = nonempty(value)
+  local already_reset = state.written == live and compose(state) == ""
+  state[slot] = value
+  if slot ~= "base" and value == "" then state[slot] = nil end
   local label = compose(state)
   local status = "unchanged"
+  if label == "" and already_reset then label = live end
   if label ~= live then
     local ok, werr = write_label(session_id, label)
     if not ok then return nil, werr end
+    if label == "" then
+      label, err = live_label(session_id)
+      if label == nil then return nil, err end
+    end
     status = "updated"
   end
   state.written = label
@@ -190,7 +196,6 @@ function M.set(session_id, slot, value)
   if not SLOTS[slot] then
     return nil, "slot must be stack, pr or base"
   end
-  if value == nil then value = "" end
   if type(value) ~= "string" then
     return nil, "value must be a string; pass it with --args to keep it one"
   end

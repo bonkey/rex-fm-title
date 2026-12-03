@@ -2,8 +2,7 @@
 --
 -- install{ labels = { [session_id] = label } } sets the global `rex` and
 -- returns the stub. `stub.labels` holds the live session labels,
--- `stub.set_calls` records every session.set_label call, and setting
--- `stub.reject_set` to an error message makes session.set_label fail.
+-- `stub.set_calls` records every successful session.set_label call.
 -- rex.exec runs its argv for real, as Rex does.
 
 local json = require("json")
@@ -22,7 +21,7 @@ local function exec(argv)
 end
 
 function M.install(opts)
-  local stub = { labels = opts.labels, set_calls = {}, reject_set = nil }
+  local stub = { labels = opts.labels, set_calls = {} }
 
   local methods = {
     ["session.list"] = function()
@@ -37,9 +36,13 @@ function M.install(opts)
       return {}
     end,
     ["session.set_label"] = function(args)
-      if stub.reject_set ~= nil then return nil, stub.reject_set end
+      local label = args.label:gsub("^%s+", ""):gsub("%s+$", "")
+      local _, characters = label:gsub("[^\128-\191]", "")
+      if characters > 128 then return nil, "label too long (status=400 code=bad_request)" end
+      if label:find("%c") then return nil, "control character (status=400 code=bad_request)" end
+      if label == "" then label = "quiet-meadow" end
       stub.set_calls[#stub.set_calls + 1] = { session_id = args.session_id, label = args.label }
-      stub.labels[args.session_id] = args.label:gsub("^%s+", ""):gsub("%s+$", "")
+      stub.labels[args.session_id] = label
       return {}
     end,
   }

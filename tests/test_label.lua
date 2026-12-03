@@ -128,6 +128,63 @@ test("an empty glyph clears its slot", function()
   eq(read_state(SESSION), '{"base":"Fix login","pr":"🟢","written":"🟢 Fix login"}', "state")
 end)
 
+test("an explicitly empty base stays empty when glyph slots change", function()
+  stub_rex.install({ labels = { [SESSION] = "Fix login" } })
+  local label = fresh_label()
+
+  assert(label.set(SESSION, "stack", "🐍"))
+  local cleared = assert(label.set(SESSION, "base", ""))
+  local result = assert(label.set(SESSION, "pr", "🟢"))
+
+  eq(cleared.label, "🐍", "cleared label")
+  eq(result.label, "🐍🟢", "result")
+  eq(read_state(SESSION), '{"base":"","pr":"🟢","stack":"🐍","written":"🐍🟢"}', "state")
+end)
+
+test("a missing value fails through either entry point", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "🐍 Fix login" } })
+  write_state(SESSION, '{"base":"Fix login","stack":"🐍","written":"🐍 Fix login"}')
+
+  local result, module_err = fresh_label().set(SESSION, "stack")
+  local ok, script_err = run_script({ session = SESSION, slot = "stack" })
+
+  eq(result, nil, "module result")
+  eq(ok, false, "script ran")
+  eq(module_err, "value must be a string; pass it with --args to keep it one", "module error")
+  eq(script_err, module_err, "script error")
+  eq(#stub.set_calls, 0, "Rex renames")
+  eq(read_state(SESSION), '{"base":"Fix login","stack":"🐍","written":"🐍 Fix login"}', "state")
+end)
+
+test("an empty composed label records the Rex reset and allows later base updates", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "Fix login" } })
+  local label = fresh_label()
+
+  local reset = assert(label.set(SESSION, "base", ""))
+  local confirmed = read_state(SESSION)
+  local repeated = assert(label.set(SESSION, "base", ""))
+  local updated = assert(fresh_label().set(SESSION, "base", "Next title"))
+
+  eq(reset.label, "quiet-meadow", "result")
+  eq(confirmed, '{"base":"","written":"quiet-meadow"}', "reset state")
+  eq(repeated.status, "unchanged", "repeated reset status")
+  eq(#stub.set_calls, 2, "Rex renames")
+  eq(updated.status, "updated", "next status")
+  eq(stub.labels[SESSION], "Next title", "label")
+end)
+
+test("a rename strips the displayed prefix and preserves padded glyph slots", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "Fix login" } })
+  local label = fresh_label()
+  assert(label.set(SESSION, "stack", " 🐍"))
+  stub.labels[SESSION] = "🐍 My work"
+
+  local result = assert(label.set(SESSION, "pr", "🟢"))
+
+  eq(result.label, "🐍🟢 My work", "label")
+  eq(read_state(SESSION), '{"base":"My work","pr":"🟢","renamed":true,"stack":" 🐍","written":"🐍🟢 My work"}', "state")
+end)
+
 test("glyphs alone when there is no base", function()
   local stub = stub_rex.install({ labels = { [SESSION] = "🟢" } })
   write_state(SESSION, '{"base":"","pr":"🟢","written":"🟢"}')
@@ -211,11 +268,10 @@ test("a failed Rex write keeps the confirmed label and allows a retry", function
   local stub = stub_rex.install({ labels = { [SESSION] = "🐍 Fix login" } })
   write_state(SESSION, '{"base":"Fix login","stack":"🐍","written":"🐍 Fix login"}')
   local label = fresh_label()
-  stub.reject_set = "label too long (status=400 code=bad_request)"
 
-  local failed, err = label.set(SESSION, "pr", "🟢")
+  local failed, err = label.set(SESSION, "pr",
+    "This PR marker alone puts the session label beyond the supported length by using a complete sentence in a slot usually occupied by one glyph.")
   local kept = read_state(SESSION)
-  stub.reject_set = nil
   local retried = label.set(SESSION, "pr", "🟢")
 
   eq(failed, nil, "failed result")
