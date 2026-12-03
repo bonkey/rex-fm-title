@@ -294,6 +294,28 @@ local function with_override(owner, key, override, action)
   return result, err
 end
 
+test("a Rex reply failure after a successful rename leaves the update recoverable", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
+  write_state(SESSION, '{"base":"Generated","written":"Generated"}')
+  local label = fresh_label()
+
+  local result, err = with_override(rex, "call", function(call, method, args)
+    local reply, call_err = call(method, args)
+    if method == "session.set_label" and reply then return nil, "connection closed" end
+    return reply, call_err
+  end, function() return label.set(SESSION, "base", "New title") end)
+  local live = stub.labels[SESSION]
+  local confirmed = read_state(SESSION)
+  local retry = assert(fresh_label().set(SESSION, "base", "Next title"))
+
+  eq(result, nil, "result")
+  eq(err, "connection closed", "Rex error")
+  eq(live, "New title", "label after reply failure")
+  eq(confirmed, '{"base":"Generated","written":"Generated"}', "confirmed state")
+  eq(retry.status, "updated", "retry status")
+  eq(retry.label, "Next title", "retry label")
+end)
+
 local state_file_errors = {
   {
     name = "open",

@@ -218,11 +218,9 @@ local function apply_label(path, session_id, state, live)
   if not saved then return nil, err end
 
   local applied, write_err = write_label(session_id, state.written)
-  if not applied then
-    local removed, remove_err = os.remove(pending)
-    if not removed then return nil, write_err .. "; " .. remove_err end
-    return nil, write_err
-  end
+  -- A lost reply can follow an applied rename. Leave the candidate for the
+  -- next live-label comparison and keep the confirmed file intact.
+  if not applied then return nil, write_err end
 
   if state.written == "" then
     state.written, err = live_label(session_id)
