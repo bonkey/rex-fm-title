@@ -25,17 +25,25 @@
 --
 -- Use --args for a value Rex would otherwise read as a number or boolean.
 --
--- Each update holds a lock directory, <state file>.lock, while it reads,
--- changes and writes the state. If a killed writer leaves it behind, later
--- updates of that session fail with "label lock busy"; remove the directory
--- with `rmdir` to recover.
+-- Each update holds an advisory lock on <state file>.lockfile, released by
+-- the operating system when the holder exits.
 
 local M = {}
 
 local SLOTS = { stack = true, pr = true, base = true }
-local LOCK_ATTEMPTS = 100
-local LOCK_WAIT_SECONDS = "0.05"
 local ENOENT = 2
+
+-- Rex owns the child's stdin pipe. EOF releases the lock even if Rex is
+-- killed. Keep the lock file in place so every writer locks the same inode.
+local HOLD_LOCK = [[
+use Fcntl qw(LOCK_EX);
+open(my $lock, '>>', $ARGV[0]) or die "open label lock: $!\n";
+flock($lock, LOCK_EX) or die "acquire label lock: $!\n";
+$| = 1;
+print "locked\n" or die "report label lock: $!\n";
+defined(read(STDIN, my $byte, 1)) or die "wait for label lock release: $!\n";
+close($lock) or die "release label lock: $!\n";
+]]
 
 local function trim_start(s)
   return (s:gsub("^%s+", ""))
@@ -74,14 +82,42 @@ local function run(argv)
   return true
 end
 
-local function acquire(lock)
-  for _ = 1, LOCK_ATTEMPTS do
-    local r, err = rex.exec({ "mkdir", lock })
-    if r == nil then return nil, err end
-    if r.ok then return true end
-    rex.exec({ "sleep", LOCK_WAIT_SECONDS })
+local function stop_lock(holder)
+  holder:kill()
+  holder:wait(1)
+end
+
+local function acquire(path)
+  local output = ""
+  local holder, err = rex.exec.start({ "perl", "-e", HOLD_LOCK, path }, {
+    stdin = true,
+    stdout = function(chunk) output = output .. chunk end,
+  })
+  if holder == nil then return nil, err end
+
+  for _ = 1, 100 do
+    local result, wait_err = holder:wait(0.05)
+    if result then return nil, "label lock stopped before acquisition: " .. trim(result.stderr or "") end
+    if wait_err ~= "timeout" then
+      stop_lock(holder)
+      return nil, wait_err
+    end
+    if output == "locked\n" then return holder end
   end
-  return nil, "label lock busy: " .. lock
+  stop_lock(holder)
+  return nil, "label lock busy: " .. path
+end
+
+local function release(holder)
+  local called, closed, err = pcall(holder.close_stdin, holder)
+  if not called or closed == false or err ~= nil then
+    stop_lock(holder)
+    return nil, "release label lock: " .. tostring(err or closed)
+  end
+  local result, wait_err = holder:wait()
+  if result == nil then return nil, wait_err end
+  if not result.ok then return nil, "release label lock: " .. trim(result.stderr or "") end
+  return true
 end
 
 local function read_state(path)
@@ -262,13 +298,16 @@ function M.set(session_id, slot, value)
   if not ok then return nil, derr end
 
   local path = dir .. "/" .. session_id .. ".json"
-  local lock = path .. ".lock"
-  local locked, lerr = acquire(lock)
-  if not locked then return nil, lerr end
+  local holder, lerr = acquire(path .. ".lockfile")
+  if not holder then return nil, lerr end
 
   local done, result, uerr = pcall(update, path, session_id, slot, value)
-  rex.exec({ "rmdir", lock })
-  if not done then return nil, tostring(result) end
+  local released, release_err = release(holder)
+  if not done then result, uerr = nil, tostring(result) end
+  if not released then
+    if uerr then return nil, uerr .. "; " .. release_err end
+    return nil, release_err
+  end
   return result, uerr
 end
 

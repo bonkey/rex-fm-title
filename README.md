@@ -21,11 +21,11 @@ From Lua, `require("label").set(session_id, slot, value)` returns `{ status, lab
 
 Once a person renames a session, its name becomes the base and base updates leave it alone. Stack and PR glyphs still change in front of it.
 
-A killed update can leave `<session-id>.json.lock` behind, and updates of that session then fail with `label lock busy`. Remove it with `rmdir`.
+The helper uses Perl's `flock` through Rex to serialize updates per session. The lock releases automatically when the helper exits. The `<session-id>.json.lockfile` file stays in place for later updates.
 
 ## Development
 
-The tests run headless with a stub Rex API and need Lua 5.1:
+The tests run headless with a stub Rex API and need Lua 5.1 and Perl.
 
 ```sh
 lua5.1 tests/test_label.lua

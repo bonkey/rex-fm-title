@@ -305,6 +305,7 @@ local state_file_errors = {
   {
     name = "read",
     apply = function(open, path, mode)
+      if mode ~= "r" or path ~= state_path(SESSION) then return open(path, mode) end
       local file = assert(open(path, mode))
       return {
         read = function() return nil, "Input/output error" end,
@@ -417,6 +418,60 @@ test("a manual rename is protected after a failed state publication", function()
   eq(result.status, "protected", "result")
   eq(stub.labels[SESSION], "My work", "label")
   eq(read_state(SESSION), '{"base":"My work","renamed":true,"written":"My work"}', "state")
+end)
+
+test("a fresh writer can update after the previous writer exits holding the lock", function()
+  local interpreter = arg[-1] or "lua5.1"
+  local command = string.format("HOME='%s' '%s' '%s/tests/fresh_helper.lua' '%s' Generated pr '🟢'",
+    home, interpreter, root, SESSION)
+
+  local abandoned = capture(command .. " --exit-on-list")
+  local restarted = capture(command)
+
+  eq(abandoned, "writer exited while reading Rex", "abandoned writer")
+  eq(restarted, "updated|🟢 Generated|1", "fresh writer")
+  eq(read_state(SESSION), '{"base":"Generated","pr":"🟢","written":"🟢 Generated"}', "state")
+end)
+
+test("the session stays locked while a live writer calls Rex", function()
+  stub_rex.install({ labels = { [SESSION] = "Generated" } })
+  local label = fresh_label()
+  local lock_path = state_path(SESSION) .. ".lockfile"
+  local checked
+
+  local result = with_override(rex, "call", function(call, method, args)
+    if method == "session.set_label" then
+      checked = rex.exec({ "perl", "-MFcntl=LOCK_EX,LOCK_NB", "-MErrno=EWOULDBLOCK", "-e", [[
+        open(my $lock, '>>', $ARGV[0]) or die $!;
+        exit(flock($lock, LOCK_EX | LOCK_NB) || $! != EWOULDBLOCK ? 1 : 0);
+      ]], lock_path })
+    end
+    return call(method, args)
+  end, function() return label.set(SESSION, "pr", "🟢") end)
+
+  eq(result.status, "updated", "update")
+  eq(checked.ok, true, "second process found the lock held")
+end)
+
+test("a lock release failure is reported and the next writer can update", function()
+  stub_rex.install({ labels = { [SESSION] = "Generated" } })
+  local label = fresh_label()
+
+  local result, err = with_override(rex.exec, "start", function(start, argv, opts)
+    local holder = start(argv, opts)
+    local wait = holder.wait
+    holder.wait = function(self, seconds)
+      local outcome, wait_err = wait(self, seconds)
+      if seconds then return outcome, wait_err end
+      return { ok = false, stderr = "close failed" }
+    end
+    return holder
+  end, function() return label.set(SESSION, "pr", "🟢") end)
+  local next_result = assert(label.set(SESSION, "stack", "🐍"))
+
+  eq(result, nil, "result")
+  eq(err, "release label lock: close failed", "error")
+  eq(next_result.label, "🐍🟢 Generated", "next label")
 end)
 
 test("an unknown session is an error and writes no state", function()

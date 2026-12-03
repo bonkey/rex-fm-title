@@ -13,11 +13,51 @@ local function quote(word)
   return "'" .. word:gsub("'", "'\\''") .. "'"
 end
 
-local function exec(argv)
+local function command(argv)
   local words = {}
   for i, word in ipairs(argv) do words[i] = quote(word) end
-  local code = os.execute(table.concat(words, " ") .. " 2>/dev/null")
+  return table.concat(words, " ")
+end
+
+local function exec(argv)
+  local code = os.execute(command(argv) .. " 2>/dev/null")
   return { ok = code == 0, code = code, stdout = "", stderr = "" }
+end
+
+-- Run the real lock holder. A pipe carries its readiness notification so a
+-- test can wait for that event directly, without a polling delay.
+local function start(argv, opts)
+  local template = os.getenv("HOME") .. "/child.XXXXXX"
+  local mktemp = assert(io.popen("mktemp -d " .. quote(template)))
+  local dir = assert(mktemp:read("*l"))
+  mktemp:close()
+  local ready, stderr, status = dir .. "/ready", dir .. "/stderr", dir .. "/status"
+  assert(exec({ "mkfifo", ready }).ok)
+  local input = assert(io.popen(command(argv) .. " >" .. quote(ready) .. " 2>" .. quote(stderr)
+    .. "; echo $? >" .. quote(status), "w"))
+  local output = assert(io.open(ready, "r"))
+  local line = output:read("*l")
+  output:close()
+  if line then opts.stdout(line .. "\n") end
+
+  local holder = {}
+  function holder:close_stdin()
+    input:close()
+    input = nil
+  end
+  function holder:wait(seconds)
+    if seconds and line and input then return nil, "timeout" end
+    if input then self:close_stdin() end
+    local status_file = assert(io.open(status))
+    local code = status_file:read("*n")
+    status_file:close()
+    local error_file = assert(io.open(stderr))
+    local err = error_file:read("*a")
+    error_file:close()
+    assert(exec({ "rm", "-r", dir }).ok)
+    return { ok = code == 0, code = code, stderr = err }
+  end
+  return holder
 end
 
 function M.install(opts)
@@ -49,7 +89,7 @@ function M.install(opts)
 
   rex = {
     args = opts.args,
-    exec = exec,
+    exec = setmetatable({ start = start }, { __call = function(_, argv) return exec(argv) end }),
     json = { encode = json.encode, decode = json.decode },
     call = function(method, args)
       return methods[method](args)
