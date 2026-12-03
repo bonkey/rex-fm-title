@@ -282,6 +282,143 @@ test("a failed Rex write keeps the confirmed label and allows a retry", function
   eq(read_state(SESSION), '{"base":"Fix login","pr":"🟢","stack":"🐍","written":"🐍🟢 Fix login"}', "state")
 end)
 
+local function with_override(owner, key, override, action)
+  local original = owner[key]
+  owner[key] = function(...) return override(original, ...) end
+  local ok, result, err = pcall(action)
+  owner[key] = original
+  if not ok then error(result, 0) end
+  return result, err
+end
+
+local state_file_errors = {
+  {
+    name = "open",
+    apply = function(open, path, mode)
+      if mode == "r" and path == state_path(SESSION) then
+        return nil, "Permission denied", 13
+      end
+      return open(path, mode)
+    end,
+    error = "Permission denied",
+  },
+  {
+    name = "read",
+    apply = function(open, path, mode)
+      local file = assert(open(path, mode))
+      return {
+        read = function() return nil, "Input/output error" end,
+        close = function() return file:close() end,
+      }
+    end,
+    error = "Input/output error",
+  },
+  {
+    name = "write",
+    apply = function(open, path, mode)
+      if mode ~= "w" then return open(path, mode) end
+      local file = assert(open(path, mode))
+      return {
+        write = function() return nil, "Disk quota exceeded" end,
+        close = function() return file:close() end,
+      }
+    end,
+    error = "Disk quota exceeded",
+  },
+  {
+    name = "close",
+    apply = function(open, path, mode)
+      if mode ~= "w" then return open(path, mode) end
+      local file = assert(open(path, mode))
+      return {
+        write = function() return true end,
+        close = function()
+          file:close()
+          return nil, "No space left on device"
+        end,
+      }
+    end,
+    error = "No space left on device",
+  },
+}
+for _, case in ipairs(state_file_errors) do
+  test("a state file " .. case.name .. " error preserves the confirmed slots", function()
+    local stub = stub_rex.install({ labels = { [SESSION] = "🐍 Generated" } })
+    write_state(SESSION, '{"base":"Generated","purpose":"Work","stack":"🐍","written":"🐍 Generated"}')
+    local label = fresh_label()
+
+    local result, err = with_override(io, "open", case.apply, function()
+      return label.set(SESSION, "pr", "🟢")
+    end)
+
+    eq(result, nil, "result")
+    eq(err, case.error, "error")
+    eq(#stub.set_calls, 0, "Rex renames")
+    eq(read_state(SESSION), '{"base":"Generated","purpose":"Work","stack":"🐍","written":"🐍 Generated"}', "state")
+  end)
+end
+
+test("a JSON encoding error preserves the confirmed slots", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
+  write_state(SESSION, '{"base":"Generated","written":"Generated"}')
+  local label = fresh_label()
+
+  local result, err = with_override(rex.json, "encode", function()
+    return nil, "cannot encode state"
+  end, function() return label.set(SESSION, "pr", "🟢") end)
+
+  eq(result, nil, "result")
+  eq(err, "cannot encode state", "error")
+  eq(#stub.set_calls, 0, "Rex renames")
+  eq(read_state(SESSION), '{"base":"Generated","written":"Generated"}', "state")
+end)
+
+local publish_failures = {
+  { base = "New title", applied = "New title" },
+  { base = "", applied = "quiet-meadow" },
+}
+for _, case in ipairs(publish_failures) do
+  test("a helper can retry a failed state publication for " .. case.applied, function()
+    local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
+    write_state(SESSION, '{"base":"Generated","purpose":"Work","written":"Generated"}')
+    local label = fresh_label()
+
+    local result, err = with_override(os, "rename", function(rename, from, to)
+      if to == state_path(SESSION) then return nil, "Cannot publish state" end
+      return rename(from, to)
+    end, function() return label.set(SESSION, "base", case.base) end)
+    local live = stub.labels[SESSION]
+    local confirmed = read_state(SESSION)
+    local interpreter = arg[-1] or "lua5.1"
+    local retry = capture(string.format("HOME='%s' '%s' '%s/tests/fresh_helper.lua' '%s' '%s' base 'Next title'",
+      home, interpreter, root, SESSION, live))
+
+    eq(result, nil, "result")
+    eq(err, "Cannot publish state", "error")
+    eq(live, case.applied, "label after failed publication")
+    eq(confirmed, '{"base":"Generated","purpose":"Work","written":"Generated"}', "confirmed state")
+    eq(retry, "updated|Next title|1", "retry")
+    eq(read_state(SESSION), '{"base":"Next title","purpose":"Work","written":"Next title"}', "state after retry")
+  end)
+end
+
+test("a manual rename is protected after a failed state publication", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
+  write_state(SESSION, '{"base":"Generated","written":"Generated"}')
+  local label = fresh_label()
+  with_override(os, "rename", function(rename, from, to)
+    if to == state_path(SESSION) then return nil, "Cannot publish state" end
+    return rename(from, to)
+  end, function() return label.set(SESSION, "base", "New title") end)
+  stub.labels[SESSION] = "My work"
+
+  local result = assert(fresh_label().set(SESSION, "base", "Next title"))
+
+  eq(result.status, "protected", "result")
+  eq(stub.labels[SESSION], "My work", "label")
+  eq(read_state(SESSION), '{"base":"My work","renamed":true,"written":"My work"}', "state")
+end)
+
 test("an unknown session is an error and writes no state", function()
   stub_rex.install({ labels = { [OTHER] = "shell" } })
 

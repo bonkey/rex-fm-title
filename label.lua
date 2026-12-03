@@ -35,6 +35,7 @@ local M = {}
 local SLOTS = { stack = true, pr = true, base = true }
 local LOCK_ATTEMPTS = 100
 local LOCK_WAIT_SECONDS = "0.05"
+local ENOENT = 2
 
 local function trim_start(s)
   return (s:gsub("^%s+", ""))
@@ -84,10 +85,15 @@ local function acquire(lock)
 end
 
 local function read_state(path)
-  local f = io.open(path, "r")
-  if f == nil then return {} end
-  local text = f:read("*a")
-  f:close()
+  local f, err, errno = io.open(path, "r")
+  if f == nil then
+    if errno == ENOENT then return false end
+    return nil, err
+  end
+  local text, read_err = f:read("*a")
+  local closed, close_err = f:close()
+  if text == nil then return nil, read_err end
+  if not closed then return nil, close_err end
   local ok, state = pcall(rex.json.decode, text)
   if not ok or type(state) ~= "table" then
     return nil, "unreadable label state: " .. path
@@ -95,15 +101,18 @@ local function read_state(path)
   return state
 end
 
-local function save_state(path, state)
-  local tmp = path .. ".tmp"
+local function save_state(path, state, tmp)
+  local encoded, encode_err = rex.json.encode(state)
+  if encoded == nil then return nil, encode_err end
+
+  tmp = tmp or path .. ".tmp"
   local f, err = io.open(tmp, "w")
   if f == nil then return nil, err end
-  local ok, werr = f:write(rex.json.encode(state))
-  f:close()
-  if not ok then
+  local written, write_err = f:write(encoded)
+  local closed, close_err = f:close()
+  if not written or not closed then
     os.remove(tmp)
-    return nil, werr
+    return nil, write_err or close_err
   end
   local renamed, rerr = os.rename(tmp, path)
   if not renamed then
@@ -123,10 +132,11 @@ local function live_label(session_id)
 end
 
 local function write_label(session_id, label)
-  local _, err = rex.call("session.attach", { session_id = session_id })
-  if err ~= nil then return nil, err end
-  _, err = rex.call("session.set_label", { session_id = session_id, label = label })
-  if err ~= nil then return nil, err end
+  local attached, err = rex.call("session.attach", { session_id = session_id })
+  if attached == nil then return nil, err end
+  local result
+  result, err = rex.call("session.set_label", { session_id = session_id, label = label })
+  if result == nil then return nil, err end
   return true
 end
 
@@ -143,13 +153,63 @@ local function adopt_rename(state, live)
   state.written = live
 end
 
+-- Journal the candidate before changing Rex. A fresh helper can finish the
+-- publication if Rex has the candidate label, or keep the confirmed state
+-- and handle a manual rename if the live label differs.
+local function apply_label(path, session_id, state, live)
+  local pending, tmp = path .. ".pending", path .. ".tmp"
+  local saved, err = save_state(pending, state, tmp)
+  if not saved then return nil, err end
+
+  local applied, write_err = write_label(session_id, state.written)
+  if not applied then
+    local removed, remove_err = os.remove(pending)
+    if not removed then return nil, write_err .. "; " .. remove_err end
+    return nil, write_err
+  end
+
+  if state.written == "" then
+    state.written, err = live_label(session_id)
+    if state.written == nil then return nil, err end
+    saved, err = save_state(pending, state, tmp)
+    if not saved then
+      -- The server chose the reset name. If it cannot be journaled, restore
+      -- the old label while Rex still shows the reset name.
+      local current, restore_err = live_label(session_id)
+      if current == state.written and current ~= live then
+        local _, rollback_err = write_label(session_id, live)
+        restore_err = rollback_err
+      end
+      if restore_err then return nil, err .. "; " .. restore_err end
+      return nil, err
+    end
+  end
+
+  return os.rename(pending, path)
+end
+
 local function update(path, session_id, slot, value)
   local state, err = read_state(path)
   if state == nil then return nil, err end
+  state = state or {}
+  local pending_path = path .. ".pending"
+  local pending, pending_err = read_state(pending_path)
+  if pending == nil then return nil, pending_err end
 
   local live
   live, err = live_label(session_id)
   if live == nil then return nil, err end
+
+  if pending then
+    if pending.written == live then
+      local published, publish_err = os.rename(pending_path, path)
+      if not published then return nil, publish_err end
+      state = pending
+    else
+      local removed, remove_err = os.remove(pending_path)
+      if not removed then return nil, remove_err end
+    end
+  end
 
   if state.written ~= nil and state.written ~= live then
     adopt_rename(state, live)
@@ -169,20 +229,16 @@ local function update(path, session_id, slot, value)
   local label = compose(state)
   local status = "unchanged"
   if label == "" and already_reset then label = live end
-  if label ~= live then
-    local ok, werr = write_label(session_id, label)
-    if not ok then return nil, werr end
-    if label == "" then
-      label, err = live_label(session_id)
-      if label == nil then return nil, err end
-    end
-    status = "updated"
-  end
   state.written = label
-
-  local ok, serr = save_state(path, state)
-  if not ok then return nil, serr end
-  return { status = status, label = label }
+  local ok, save_err
+  if label ~= live then
+    ok, save_err = apply_label(path, session_id, state, live)
+    status = "updated"
+  else
+    ok, save_err = save_state(path, state)
+  end
+  if not ok then return nil, save_err end
+  return { status = status, label = state.written }
 end
 
 -- Set one slot of a session's label and apply the composed label in Rex.
