@@ -3,7 +3,7 @@ title: Stage label state before changing Rex
 id: 2026-12-03-inkwell
 date: 2026-12-03
 areas: [label, state]
-references: []
+references: [2026-12-03-ledger]
 tldr: A pending state file lets a subsequent helper finish publishing a Rex label it can confirm.
 ---
 

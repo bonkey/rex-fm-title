@@ -459,6 +459,60 @@ test("a file failure while recording a reset allows the next base update", funct
   eq(retry.label, "Next title", "retry label")
 end)
 
+-- Rex applies the reset to its own name, then the helper loses track of it.
+local lost_resets = {
+  {
+    point = "a lost set_label reply",
+    fail = function(method, reply)
+      if method == "session.set_label" and reply then return true end
+    end,
+  },
+  {
+    point = "a failed readback",
+    fail = function(method, reply, stub)
+      if method == "session.list" and stub.labels[SESSION] == "quiet-meadow" then return true end
+    end,
+  },
+}
+for _, case in ipairs(lost_resets) do
+  test("an applied reset after " .. case.point .. " allows the next base update", function()
+    local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
+    write_state(SESSION, '{"base":"Generated","purpose":"Work","written":"Generated"}')
+    local label = fresh_label()
+
+    local result, err = with_override(rex, "call", function(call, method, args)
+      local reply, call_err = call(method, args)
+      if case.fail(method, reply, stub) then return nil, "connection closed" end
+      return reply, call_err
+    end, function() return label.set(SESSION, "base", "") end)
+    local live = stub.labels[SESSION]
+    local retry = assert(fresh_label().set(SESSION, "base", "Next title"))
+
+    eq(result, nil, "result")
+    eq(err, "connection closed", "Rex error")
+    eq(live, "quiet-meadow", "label after reset")
+    eq(retry.status, "updated", "retry status")
+    eq(stub.labels[SESSION], "Next title", "label after retry")
+    eq(read_state(SESSION), '{"base":"Next title","purpose":"Work","written":"Next title"}', "state after retry")
+  end)
+end
+
+test("a reset Rex did not apply is discarded by the next base update", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
+  write_state(SESSION, '{"base":"Generated","written":"Generated"}')
+  local label = fresh_label()
+  with_override(rex, "call", function(call, method, args)
+    if method == "session.set_label" then return nil, "connection closed" end
+    return call(method, args)
+  end, function() return label.set(SESSION, "base", "") end)
+
+  local result = assert(fresh_label().set(SESSION, "base", "Next title"))
+
+  eq(result.status, "updated", "status")
+  eq(stub.labels[SESSION], "Next title", "label")
+  eq(read_state(SESSION), '{"base":"Next title","written":"Next title"}', "state")
+end)
+
 test("a manual rename is protected after a failed state publication", function()
   local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
   write_state(SESSION, '{"base":"Generated","written":"Generated"}')

@@ -210,12 +210,12 @@ local function adopt_rename(state, live)
   state.written = live
 end
 
--- Journal the candidate before changing Rex. A fresh helper can finish the
--- publication if Rex has the candidate label, or keep the confirmed state
--- and handle a manual rename if the live label differs.
+-- Journal the candidate before changing Rex, with the live label it
+-- replaces. A fresh helper settles the journal against the live label.
 local function apply_label(path, session_id, state, live)
   local pending, tmp = path .. ".pending", path .. ".tmp"
-  local saved, err = save_state(pending, state, tmp)
+  local journal = { state = state, replaces = live }
+  local saved, err = save_state(pending, journal, tmp)
   if not saved then return nil, err end
 
   local applied, write_err = write_label(session_id, state.written)
@@ -226,7 +226,7 @@ local function apply_label(path, session_id, state, live)
   if state.written == "" then
     state.written, err = live_label(session_id)
     if state.written == nil then return nil, err end
-    saved, err = save_state(pending, state, tmp)
+    saved, err = save_state(pending, journal, tmp)
     if not saved then
       -- The server chose the reset name. If it cannot be journaled, restore
       -- the old label while Rex still shows the reset name.
@@ -240,7 +240,22 @@ local function apply_label(path, session_id, state, live)
     end
   end
 
-  return os.rename(pending, path)
+  saved, err = save_state(path, state, tmp)
+  if not saved then return nil, err end
+  return os.remove(pending)
+end
+
+-- The state an unfinished publication left in Rex, or nil when Rex does not
+-- show it. A reset journals an empty label: any change from the label it
+-- replaces is the name the server restored, which the helper then owns.
+local function settle_journal(journal, live)
+  local state = journal.state
+  if type(state) ~= "table" then return nil end
+  if state.written == "" and journal.replaces ~= nil and live ~= journal.replaces then
+    state.written = live
+  end
+  if state.written == live then return state end
+  return nil
 end
 
 local function update(path, session_id, slot, value)
@@ -256,14 +271,14 @@ local function update(path, session_id, slot, value)
   if live == nil then return nil, err end
 
   if pending then
-    if pending.written == live then
-      local published, publish_err = os.rename(pending_path, path)
+    local settled = settle_journal(pending, live)
+    if settled then
+      local published, publish_err = save_state(path, settled)
       if not published then return nil, publish_err end
-      state = pending
-    else
-      local removed, remove_err = os.remove(pending_path)
-      if not removed then return nil, remove_err end
+      state = settled
     end
+    local removed, remove_err = os.remove(pending_path)
+    if not removed then return nil, remove_err end
   end
 
   if state.written ~= nil and state.written ~= live then
