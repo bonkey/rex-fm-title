@@ -114,8 +114,7 @@ test("slots compose stack, pr, then base and keep purpose", function()
 
   eq(result.label, "🐍🟢 Login form validation", "result")
   eq(stub.labels[SESSION], "🐍🟢 Login form validation", "label")
-  eq(read_state(SESSION), '{"base":"Login form validation","pr":"🟢","purpose":"MPP-9 fix the login form",'
-    .. '"stack":"🐍","written":"🐍🟢 Login form validation"}', "state")
+  eq(read_state(SESSION), '{"base":"Login form validation","pr":"🟢","purpose":"MPP-9 fix the login form","stack":"🐍","written":"🐍🟢 Login form validation"}', "state")
 end)
 
 test("an empty glyph clears its slot", function()
