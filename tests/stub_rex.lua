@@ -77,6 +77,7 @@ function M.install(opts)
     end,
     ["session.set_label"] = function(args)
       local label = args.label:gsub("^%s+", ""):gsub("%s+$", "")
+      label = label:gsub("^\194\160%s*", ""):gsub("%s*\194\160$", "")
       local _, characters = label:gsub("[^\128-\191]", "")
       if characters > 128 then return nil, "label too long (status=400 code=bad_request)" end
       if label:find("%c") then return nil, "control character (status=400 code=bad_request)" end

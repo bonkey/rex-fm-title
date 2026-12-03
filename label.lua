@@ -45,12 +45,32 @@ defined(read(STDIN, my $byte, 1)) or die "wait for label lock release: $!\n";
 close($lock) or die "release label lock: $!\n";
 ]]
 
+-- Lua's byte patterns recognize ASCII whitespace. Rex also trims the
+-- non-ASCII Unicode White_Space characters.
+local function unicode_space(character)
+  return character and (character == "\194\133" or character == "\194\160"
+    or character == "\225\154\128" or character:match("^\226\128[\128-\138\168\169\175]$")
+    or character == "\226\129\159" or character == "\227\128\128")
+end
+
 local function trim_start(s)
-  return (s:gsub("^%s+", ""))
+  local start = 1
+  while true do
+    start = s:match("^%s*()", start)
+    local character = s:match("^([\194-\227][\128-\191]+)", start)
+    if not unicode_space(character) then return s:sub(start) end
+    start = start + #character
+  end
 end
 
 local function trim(s)
-  return (trim_start(s):gsub("%s+$", ""))
+  s = trim_start(s)
+  while true do
+    s = s:gsub("%s+$", "")
+    local character = s:match("([\194-\227][\128-\191]+)$")
+    if not unicode_space(character) then return s end
+    s = s:sub(1, -#character - 1)
+  end
 end
 
 local function glyphs(state)

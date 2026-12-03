@@ -6,6 +6,8 @@
 -- sources. Label files go under a fresh `mktemp -d` directory in $TMPDIR,
 -- removed at the end.
 
+io.stdout:setvbuf("line")
+
 local root = arg[0]:match("^(.*)/tests/[^/]+$") or "."
 package.path = root .. "/?.lua;" .. root .. "/tests/?.lua;" .. package.path
 
@@ -176,13 +178,14 @@ end)
 test("a rename strips the displayed prefix and preserves padded glyph slots", function()
   local stub = stub_rex.install({ labels = { [SESSION] = "Fix login" } })
   local label = fresh_label()
-  assert(label.set(SESSION, "stack", " 🐍"))
-  stub.labels[SESSION] = "🐍 My work"
 
+  local padded = assert(label.set(SESSION, "stack", "  🐍"))
+  stub.labels[SESSION] = "🐍 My work"
   local result = assert(label.set(SESSION, "pr", "🟢"))
 
+  eq(padded.label, "🐍 Fix login", "label after stripping leading whitespace")
   eq(result.label, "🐍🟢 My work", "label")
-  eq(read_state(SESSION), '{"base":"My work","pr":"🟢","renamed":true,"stack":" 🐍","written":"🐍🟢 My work"}', "state")
+  eq(read_state(SESSION), '{"base":"My work","pr":"🟢","renamed":true,"stack":"  🐍","written":"🐍🟢 My work"}', "state")
 end)
 
 test("glyphs alone when there is no base", function()
@@ -402,6 +405,26 @@ for _, case in ipairs(publish_failures) do
     eq(read_state(SESSION), '{"base":"Next title","purpose":"Work","written":"Next title"}', "state after retry")
   end)
 end
+
+test("a file failure while recording a reset allows the next base update", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
+  write_state(SESSION, '{"base":"Generated","written":"Generated"}')
+  local label = fresh_label()
+
+  local result, err = with_override(os, "rename", function(rename, from, to)
+    if stub.labels[SESSION] == "quiet-meadow" then return nil, "Cannot stage reset name" end
+    return rename(from, to)
+  end, function() return label.set(SESSION, "base", "") end)
+  local live = stub.labels[SESSION]
+  local confirmed = read_state(SESSION)
+  local retry = assert(fresh_label().set(SESSION, "base", "Next title"))
+
+  eq(result, nil, "result")
+  eq(err, "Cannot stage reset name", "error")
+  eq(live, "Generated", "label after rollback")
+  eq(confirmed, '{"base":"Generated","written":"Generated"}', "confirmed state")
+  eq(retry.label, "Next title", "retry label")
+end)
 
 test("a manual rename is protected after a failed state publication", function()
   local stub = stub_rex.install({ labels = { [SESSION] = "Generated" } })
