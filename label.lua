@@ -198,11 +198,12 @@ end
 
 -- A live label that differs from the one written last is a person's rename.
 -- Their name becomes the base, without the glyphs this helper put in front.
+-- Match the glyphs as Rex displayed them, trimmed, followed by whitespace.
 local function adopt_rename(state, live)
-  local prefix = trim_start(glyphs(state)) .. " "
+  local prefix = trim(glyphs(state))
   local base = live
-  if prefix ~= " " and live:sub(1, #prefix) == prefix then
-    base = live:sub(#prefix + 1)
+  if prefix ~= "" and live:sub(1, #prefix) == prefix then
+    base = live:sub(#prefix + 1):match("^%s+(.+)$") or live
   end
   state.base = base
   state.renamed = true

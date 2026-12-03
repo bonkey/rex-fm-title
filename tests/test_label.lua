@@ -188,6 +188,17 @@ test("a rename strips the displayed prefix and preserves padded glyph slots", fu
   eq(read_state(SESSION), '{"base":"My work","pr":"🟢","renamed":true,"stack":"  🐍","written":"🐍🟢 My work"}', "state")
 end)
 
+test("a rename after a padded glyph-only label keeps the glyph out of the base", function()
+  local stub = stub_rex.install({ labels = { [SESSION] = "🐍 My work" } })
+  write_state(SESSION, '{"base":"","stack":"🐍 ","written":"🐍"}')
+
+  local result = assert(fresh_label().set(SESSION, "stack", ""))
+
+  eq(result.label, "My work", "result")
+  eq(stub.labels[SESSION], "My work", "label")
+  eq(read_state(SESSION), '{"base":"My work","renamed":true,"written":"My work"}', "state")
+end)
+
 test("glyphs alone when there is no base", function()
   local stub = stub_rex.install({ labels = { [SESSION] = "🟢" } })
   write_state(SESSION, '{"base":"","pr":"🟢","written":"🟢"}')
