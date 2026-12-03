@@ -1,0 +1,10 @@
+#!/bin/sh
+# fm-title [--mode slug|title] — reads text on stdin and prints a short title, generated
+# on-device (see rex_fm_title/title.py). Exit 1 means no title.
+#
+# The interpreter is REX_FM_TITLE_PYTHON, else python3 on PATH.
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+py=${REX_FM_TITLE_PYTHON:-}
+[ -n "$py" ] || py=$(command -v python3)
+[ -x "$py" ] && [ -f "$root/main.py" ] || exit 1
+exec "$py" -I -S -X pycache_prefix="${XDG_STATE_HOME:-$HOME/.local/state}/rex/rex-fm-title/pycache" "$root/main.py" fm-title "$@"
