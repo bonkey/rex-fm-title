@@ -1,0 +1,224 @@
+-- label.lua: compose a Rex session label from shared slots.
+--
+-- Three plugins share one label per session. rex-stack-icon owns the `stack`
+-- slot, rex-pr-emoji owns `pr` and rex-fm-title owns `base`. The label reads
+-- stack and pr glued together, one space, then base:
+--
+--   🐍🟢 Fix the login form
+--
+-- State lives in ~/.local/state/rex/labels/<session-id>.json, a JSON object
+-- with the optional fields base, stack, pr, written, renamed and purpose.
+-- `written` is the last label this helper confirmed in Rex. When the live
+-- label differs from it, a person renamed the session: the live label, with
+-- the old glyph prefix stripped, becomes the base and `renamed` turns true,
+-- so later base updates leave that name alone.
+--
+-- As a module (Lua 5.1, inside a Rex script or init.lua):
+--
+--   local label = require("label")
+--   local result, err = label.set(session_id, "stack", "🐍")
+--
+-- As a script:
+--
+--   rex do label.lua session=<id> slot=<stack|pr|base> value=<text>
+--   rex do label.lua --args '{"session":"<id>","slot":"base","value":"42"}'
+--
+-- Use --args for a value Rex would otherwise read as a number or boolean.
+--
+-- Each update holds a lock directory, <state file>.lock, while it reads,
+-- changes and writes the state. If a killed writer leaves it behind, later
+-- updates of that session fail with "label lock busy"; remove the directory
+-- with `rmdir` to recover.
+
+local M = {}
+
+local SLOTS = { stack = true, pr = true, base = true }
+local LOCK_ATTEMPTS = 100
+local LOCK_WAIT_SECONDS = "0.05"
+
+local function trim(s)
+  return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function nonempty(s)
+  if s == nil or s == "" then return nil end
+  return s
+end
+
+local function glyphs(state)
+  return (state.stack or "") .. (state.pr or "")
+end
+
+-- The label Rex shows for these slots. Rex trims whitespace from labels, so
+-- the composed label is trimmed the same way to compare equal to the live one.
+local function compose(state)
+  local prefix, base = glyphs(state), state.base or ""
+  if prefix ~= "" and base ~= "" then
+    return trim(prefix .. " " .. base)
+  end
+  return trim(prefix .. base)
+end
+
+local function state_dir()
+  local home = os.getenv("HOME")
+  if home == nil or home == "" then return nil, "HOME is not set" end
+  return home .. "/.local/state/rex/labels"
+end
+
+local function run(argv)
+  local r, err = rex.exec(argv)
+  if r == nil then return nil, err end
+  if not r.ok then
+    return nil, table.concat(argv, " ") .. ": " .. trim(r.stderr or "")
+  end
+  return true
+end
+
+local function acquire(lock)
+  for _ = 1, LOCK_ATTEMPTS do
+    local r, err = rex.exec({ "mkdir", lock })
+    if r == nil then return nil, err end
+    if r.ok then return true end
+    rex.exec({ "sleep", LOCK_WAIT_SECONDS })
+  end
+  return nil, "label lock busy: " .. lock
+end
+
+local function read_state(path)
+  local f = io.open(path, "r")
+  if f == nil then return {} end
+  local text = f:read("*a")
+  f:close()
+  local ok, state = pcall(rex.json.decode, text)
+  if not ok or type(state) ~= "table" then
+    return nil, "unreadable label state: " .. path
+  end
+  return state
+end
+
+local function save_state(path, state)
+  local tmp = path .. ".tmp"
+  local f, err = io.open(tmp, "w")
+  if f == nil then return nil, err end
+  local ok, werr = f:write(rex.json.encode(state))
+  f:close()
+  if not ok then
+    os.remove(tmp)
+    return nil, werr
+  end
+  local renamed, rerr = os.rename(tmp, path)
+  if not renamed then
+    os.remove(tmp)
+    return nil, rerr
+  end
+  return true
+end
+
+local function live_label(session_id)
+  local list, err = rex.call("session.list", {})
+  if list == nil then return nil, err end
+  for _, s in ipairs(list.sessions or list) do
+    if s.session_id == session_id then return s.label or "" end
+  end
+  return nil, "session not found: " .. session_id
+end
+
+local function write_label(session_id, label)
+  local _, err = rex.call("session.attach", { session_id = session_id })
+  if err ~= nil then return nil, err end
+  _, err = rex.call("session.set_label", { session_id = session_id, label = label })
+  if err ~= nil then return nil, err end
+  return true
+end
+
+-- A live label that differs from the one written last is a person's rename.
+-- Their name becomes the base, without the glyphs this helper put in front.
+local function adopt_rename(state, live)
+  local prefix = glyphs(state) .. " "
+  local base = live
+  if prefix ~= " " and live:sub(1, #prefix) == prefix then
+    base = live:sub(#prefix + 1)
+  end
+  state.base = base
+  state.renamed = true
+  state.written = live
+end
+
+local function update(path, session_id, slot, value)
+  local state, err = read_state(path)
+  if state == nil then return nil, err end
+
+  local live
+  live, err = live_label(session_id)
+  if live == nil then return nil, err end
+
+  if state.written ~= nil and state.written ~= live then
+    adopt_rename(state, live)
+  elseif state.base == nil then
+    state.base = live
+  end
+
+  if slot == "base" and state.renamed then
+    local ok, serr = save_state(path, state)
+    if not ok then return nil, serr end
+    return { status = "protected", label = live }
+  end
+
+  state[slot] = nonempty(value)
+  local label = compose(state)
+  local status = "unchanged"
+  if label ~= live then
+    local ok, werr = write_label(session_id, label)
+    if not ok then return nil, werr end
+    status = "updated"
+  end
+  state.written = label
+
+  local ok, serr = save_state(path, state)
+  if not ok then return nil, serr end
+  return { status = status, label = label }
+end
+
+-- Set one slot of a session's label and apply the composed label in Rex.
+-- Returns { status = "updated" | "unchanged" | "protected", label = ... },
+-- or nil and an error message.
+function M.set(session_id, slot, value)
+  if type(session_id) ~= "string" or session_id == ""
+    or session_id:find("/") ~= nil or session_id:sub(1, 1) == "." then
+    return nil, "session must be a session ID"
+  end
+  if not SLOTS[slot] then
+    return nil, "slot must be stack, pr or base"
+  end
+  if value == nil then value = "" end
+  if type(value) ~= "string" then
+    return nil, "value must be a string; pass it with --args to keep it one"
+  end
+
+  local dir, err = state_dir()
+  if dir == nil then return nil, err end
+  local ok, derr = run({ "mkdir", "-p", dir })
+  if not ok then return nil, derr end
+
+  local path = dir .. "/" .. session_id .. ".json"
+  local lock = path .. ".lock"
+  local locked, lerr = acquire(lock)
+  if not locked then return nil, lerr end
+
+  local done, result, uerr = pcall(update, path, session_id, slot, value)
+  rex.exec({ "rmdir", lock })
+  if not done then return nil, tostring(result) end
+  return result, uerr
+end
+
+-- `require` passes the module name; `rex do` passes no name, or a path.
+local modname = ...
+local is_script = type(modname) ~= "string" or modname:find("/") ~= nil
+  or modname:find("%.lua$") ~= nil
+if is_script and rex ~= nil and type(rex.args) == "table" then
+  local result, err = M.set(rex.args.session, rex.args.slot, rex.args.value)
+  if result == nil then error(err, 0) end
+  return result
+end
+
+return M
