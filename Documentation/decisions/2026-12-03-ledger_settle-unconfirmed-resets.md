@@ -3,7 +3,7 @@ title: Settle an unconfirmed label reset from the label it replaced
 id: 2026-12-03-ledger
 date: 2026-12-03
 areas: [label, state]
-references: [2026-12-03-inkwell]
+references: [2026-12-03-inkwell, 2026-12-03-thimble]
 tldr: The pending journal records the live label a write replaces, so a reset whose reply or readback was lost is recognised instead of protected as a manual rename.
 ---
 

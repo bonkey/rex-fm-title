@@ -3,7 +3,7 @@ title: Release label locks when their holder exits
 id: 2026-12-03-turnstile
 date: 2026-12-03
 areas: [label, state]
-references: [2026-12-03-doorknob]
+references: [2026-12-03-doorknob, 2026-12-03-thimble]
 tldr: A Rex child process holds the session lock until its input closes.
 ---
 

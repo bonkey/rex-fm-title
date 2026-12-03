@@ -12,20 +12,22 @@ Port planned. Nothing is installable yet.
 
 `label.lua` sets one slot of a session's label and keeps the others. rex-stack-icon owns `stack`, rex-pr-emoji owns `pr` and rex-fm-title owns `base`. The label reads the stack and PR glyphs, one space, then the base. State lives in `~/.local/state/rex/labels/<session-id>.json`.
 
+The file is a byte-for-byte copy of the shared helper in [rex-pr-emoji](https://github.com/bonkey/rex-pr-emoji/blob/main/label.lua). Change it there first, then copy it here unchanged, so every slot writer locks and stores labels the same way.
+
 ```sh
 rex do label.lua session=<session-id> slot=<stack|pr|base> value=<text>
 rex do label.lua --args '{"session":"<session-id>","slot":"base","value":"42"}'
 ```
 
-From Lua, `require("label").set(session_id, slot, value)` returns `{ status, label }`, where `status` is `updated`, `unchanged` or `protected`, or `nil` and an error.
+From Lua, `dofile("label.lua").update(session_id, slot, value)` returns `{ label, changed }`, where `changed` says whether Rex was asked to rename, or `nil` and an error.
 
 Once a person renames a session, its name becomes the base and base updates leave it alone. Stack and PR glyphs still change in front of it.
 
-The helper uses Perl's `flock` through Rex to serialize updates per session. The lock releases automatically when the helper exits. The `<session-id>.json.lockfile` file stays in place for later updates.
+Every writer holds the session lock, the directory `<session-id>.json.lock`, while it reads and saves the state file. A lock older than 30 seconds was left by a writer that died, and the next writer breaks it.
 
 ## Development
 
-The tests run headless with a stub Rex API and need Lua 5.1 and Perl.
+The tests run headless with a stub Rex API and need Lua 5.1.
 
 ```sh
 lua5.1 tests/test_label.lua

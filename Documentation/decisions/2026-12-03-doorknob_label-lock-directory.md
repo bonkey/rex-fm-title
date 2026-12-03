@@ -3,7 +3,7 @@ title: Serialize label updates with a lock directory
 id: 2026-12-03-doorknob
 date: 2026-12-03
 areas: [label, state]
-references: [2026-12-03-turnstile]
+references: [2026-12-03-turnstile, 2026-12-03-thimble]
 tldr: label.lua serializes each session's read/modify/write with an atomic mkdir lock run through rex.exec, because Rex scripts cannot call io.popen or os.execute and Lua 5.1 has no exclusive open.
 ---
 
